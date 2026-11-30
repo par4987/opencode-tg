@@ -2960,10 +2960,22 @@ const pluginExport = {
     ): Promise<
       { items: ApiModel[]; providers: Array<{ id: string; name: string }>; hidden: ModelsHidden } | undefined
     > => {
-      const [all, providers] = await Promise.all([
-        forms.request<ApiModel[]>("GET", "/model"),
-        forms.request<Array<{ id?: string; activation?: string; name?: string }>>("GET", "/provider"),
-      ]);
+      // GET /model puede devolver 503 transitorio justo tras un reinicio o
+      // recarga del servidor, cuando los plugins todavía no terminan de
+      // activarse (medido: "Location plugins did not finish activating").
+      // Reintentamos brevemente en lugar de declarar "no hay modelos" al
+      // primer fallo; al segundo intento el API suele estar listo.
+      let all: ApiModel[] | undefined;
+      let providers: Array<{ id?: string; activation?: string; name?: string }> | undefined;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (attempt > 0) await new Promise((r) => setTimeout(r, 700));
+        [all, providers] = await Promise.all([
+          forms.request<ApiModel[]>("GET", "/model"),
+          forms.request<Array<{ id?: string; activation?: string; name?: string }>>("GET", "/provider"),
+        ]);
+        if (Array.isArray(all) && all.length > 0) break;
+        if (attempt === 2) log("WARN", "models: GET /model devolvió vacío o falló tras 3 intentos");
+      }
       if (!Array.isArray(all) || all.length === 0) return undefined;
       const provNames = new Map(
         (Array.isArray(providers) ? providers : [])
