@@ -1,7 +1,7 @@
 # Post para el Discord de OpenCode
 
-**Antes de publicar:** `npm view opencode-tg version` tiene que responder. Si da
-404, el plugin todavía no está en npm y el `"plugin": ["opencode-tg"]` del post no
+**Antes de publicar:** `npm view @pired/opencode-tg version` tiene que responder. Si da
+404, el plugin todavía no está en npm y el `"plugin": ["@pired/opencode-tg"]` del post no
 funciona.
 
 **Dónde:** en el canal de proyectos/comunidad del server (el de showcase, si
@@ -43,7 +43,7 @@ What it actually does:
 Install:
 
 ```jsonc
-{ "plugin": ["opencode-tg"] }
+{ "plugin": ["@pired/opencode-tg"] }
 ```
 
 Then `~/.opencode/tg/.env` with `TELEGRAM_BOT_TOKEN` and `ALLOWED_USERS`,
@@ -70,7 +70,7 @@ streamed live, approve permissions with buttons, answer questions, send voice
 notes transcribed locally. Zero runtime deps, MIT.
 
 ```jsonc
-{ "plugin": ["opencode-tg"] }
+{ "plugin": ["@pired/opencode-tg"] }
 ```
 
 https://github.com/par4987/opencode-tg

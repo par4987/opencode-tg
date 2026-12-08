@@ -62,7 +62,7 @@ serves from the bot.
 1. Add the plugin to `opencode.jsonc` (global or project):
 
    ```jsonc
-   "plugin": ["opencode-tg"]
+   "plugin": ["@pired/opencode-tg"]
    ```
 
 2. Create `~/.opencode/tg/.env` (never committed to the repo):

@@ -163,7 +163,7 @@ OpenCode instala los plugins de npm con Bun al arrancar, así que es una línea:
 ```jsonc
 // opencode.jsonc
 {
-  "plugin": ["opencode-tg"]
+  "plugin": ["@pired/opencode-tg"]
 }
 ```
 

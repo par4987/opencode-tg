@@ -61,7 +61,7 @@ Bun, al arrancar:
 1. Agregar el plugin a `opencode.jsonc` (global o del proyecto):
 
    ```jsonc
-   "plugin": ["opencode-tg"]
+   "plugin": ["@pired/opencode-tg"]
    ```
 
 2. Crear `~/.opencode/tg/.env` (nunca se sube al repo):
