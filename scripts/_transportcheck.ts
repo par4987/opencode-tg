@@ -11,10 +11,12 @@
  *  4. sockets no retenidos: tras los requests, el servidor no guarda
  *     conexiones abiertas hacia el cliente (agent: false cierra cada socket
  *     al settle) — la diferencia con un pool keep-alive que acumula
- *     zombies.
+ *     zombies;
+ *  5. un poll que solo expira deja de parecer vivo: pasados los stalls
+ *     permitidos, el heartbeat no se renueva y alive() lo detecta.
  */
 import { createServer, type Server } from "node:http";
-import { Telegram, TelegramError } from "../src/telegram.js";
+import { Telegram, TelegramError, pollHeartbeatFresh } from "../src/telegram.js";
 
 let failures = 0;
 function check(name: string, condition: boolean, detail = ""): void {
@@ -29,6 +31,10 @@ function startServer(): Promise<{ server: Server; port: number }> {
       const url = req.url ?? "";
       if (url.includes("/hang")) {
         // Socket abierto, sin respuesta: el caso que colgaba el puente.
+        return;
+      }
+      if (url.includes("/getUpdates")) {
+        // Long poll que nunca recibe: el socket que solo expira.
         return;
       }
       if (url.includes("/slow")) {
@@ -80,6 +86,20 @@ async function main(): Promise<void> {
   await tg.stop();
   await slow;
   check("stop() aborta el request en vuelo", aborted, `${Date.now() - t2}ms`);
+
+  // 3b. Un poll que SOLO expira deja de parecer vivo: al alcanzar el límite
+  //     de stalls el heartbeat no se renueva y alive() lo nota. Antes, los
+  //     reintentos lo renovaban para siempre y un socket medio muerto
+  //     retenía el asiento (medido 2026-12-08: 45 minutos ciego).
+  check("heartbeat: bajo el límite los reintentos lo mantienen fresco", pollHeartbeatFresh(1, 2));
+  check("heartbeat: al límite deja de renovarse", !pollHeartbeatFresh(2, 2));
+  check("heartbeat: límite 0 desactiva la detección", pollHeartbeatFresh(99, 0));
+  const wedged = new Telegram({ token: "0:dummynotoken", baseUrl: base, pollTimeout: 0.1, pollStallLimit: 1 });
+  const pollRun = wedged.longPoll(() => undefined, () => undefined).catch(() => undefined);
+  await new Promise((resolve) => setTimeout(resolve, 17_000));
+  check("poll que solo expira deja de parecer vivo", !wedged.pollAlive(1_000));
+  await wedged.stop();
+  await pollRun;
 
   // 4. Sockets no retenidos: tras asentarse todo, el server no debe guardar
   // conexiones hacia el cliente.

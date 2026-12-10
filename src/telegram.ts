@@ -22,6 +22,13 @@ export interface TelegramConfig {
   /** Long-poll timeout in seconds. */
   pollTimeout?: number;
   /**
+   * How many consecutive getUpdates timeouts still count as "retrying, keep
+   * the seat". At the limit the heartbeat stops refreshing, so `alive()`
+   * notices and the seat moves to a fresh transport. Default 2
+   * (`TG_POLL_STALL_LIMIT`); 0 disables the limit (old behaviour).
+   */
+  pollStallLimit?: number;
+  /**
    * Where the last acknowledged update id is kept. Without this, a process
    * that dies mid-command restarts with offset 0 and Telegram re-delivers
    * everything pending — measured: a `/sh` that restarted the OpenCode
@@ -131,6 +138,21 @@ export interface Update {
 /** Methods that Telegram answers with "message is not modified" as a no-op. */
 const EDIT_METHODS = new Set(["editMessageText", "editMessageReplyMarkup", "editMessageCaption"]);
 
+/**
+ * Can a retrying long poll still keep its heartbeat fresh?
+ *
+ * A retrying poll is normally a live loop: a network outage should ride out
+ * on THIS seat instead of handing over to a replacement that shares the same
+ * dead network. But a socket that only ever times out never receives, and
+ * refreshing the heartbeat forever keeps a corpse looking alive (measured
+ * 2026-12-08: 45 minutes with no deliveries while every watchdog check saw
+ * "líder vivo, beat 1s"). Past the limit the heartbeat is left to age out,
+ * so `alive()` fails and the seat moves to a fresh transport.
+ */
+export function pollHeartbeatFresh(timeouts: number, limit: number): boolean {
+  return limit <= 0 || timeouts < limit;
+}
+
 export class Telegram {
   private readonly base: string;
   private readonly pollTimeout: number;
@@ -146,6 +168,14 @@ export class Telegram {
    * the bridge's alive() uses this to notice and hand leadership over.
    */
   private lastPollAt = Date.now();
+  /**
+   * Consecutive getUpdates timeouts. Retries normally refresh the heartbeat,
+   * but a poll that only times out is wedged, not retrying: past
+   * `pollStallLimit` the heartbeat stops moving so alive() hands the seat
+   * to a fresh transport (see `pollHeartbeatFresh`).
+   */
+  private pollTimeouts = 0;
+  private readonly pollStallLimit: number;
 
   /**
    * Dead-thread healing, registered by the plugin. When a send hits a topic
@@ -194,6 +224,7 @@ export class Telegram {
     if (!config.token) throw new Error("Telegram: missing bot token");
     this.base = `${(config.baseUrl ?? "https://api.telegram.org").replace(/\/+$/, "")}/bot${config.token}`;
     this.pollTimeout = config.pollTimeout ?? 30;
+    this.pollStallLimit = config.pollStallLimit ?? Number(process.env.TG_POLL_STALL_LIMIT ?? 2);
     this.offsetFile = config.offsetPath;
     this.offset = this.loadOffset();
   }
@@ -395,7 +426,17 @@ export class Telegram {
       // heartbeat fresh so a network outage rides out on THIS seat instead of
       // handing over to a replacement that shares the same dead network.
       // Only silence — a call that neither returns nor retries — is a wedge.
-      if (method === "getUpdates") this.lastPollAt = Date.now();
+      // But a socket that keeps TIMING OUT never receives either: past the
+      // stall limit the heartbeat is not refreshed, so alive() notices and
+      // the seat moves to a fresh transport (2026-12-08: 45 blind minutes).
+      if (method === "getUpdates") {
+        if (/request timeout/i.test(String(error))) this.pollTimeouts += 1;
+        if (pollHeartbeatFresh(this.pollTimeouts, this.pollStallLimit)) {
+          this.lastPollAt = Date.now();
+        } else if (this.pollTimeouts === this.pollStallLimit) {
+          log("WARN", `poll: ${this.pollTimeouts} timeouts seguidos — transporte colgado, se deja de renovar el heartbeat`);
+        }
+      }
       // Network hiccup — Telegram clients are expected to retry.
       if (attempt < 2) {
         await delay(500 * (attempt + 1), () => this.aborted, (cancel) => this.delays.add(cancel));
@@ -835,6 +876,7 @@ export class Telegram {
   revive(): void {
     this.aborted = false;
     this.lastPollAt = Date.now();
+    this.pollTimeouts = 0;
     this.controller = new AbortController();
   }
 
@@ -863,6 +905,9 @@ export class Telegram {
           limit: 100,
           allowed_updates: ["message", "callback_query"],
         });
+        // A clean answer (even an empty one) proves the socket receives:
+        // the stall counter starts over.
+        this.pollTimeouts = 0;
         conflicts = 0;
       } catch (error) {
         if (this.aborted) return;
