@@ -250,6 +250,14 @@ interface BridgeInstance {
    *  instance down. A leader in that state is a corpse: it holds the lock and
    *  the registry slot but pumps nothing. */
   alive?: () => boolean;
+  /**
+   * Leadership changed. Lets one setup reconcile resources that must exist
+   * only while it serves the seat (the pump-refresh timer) instead of
+   * trusting every start/stop path to stay paired: measured 2026-12-14,
+   * 22 refresh timers were alive at once in one process, re-aborting the
+   * shared event round every 5 minutes each.
+   */
+  reconcile?: (leading: boolean) => void;
 }
 
 interface BridgeRegistry {
@@ -561,7 +569,7 @@ export async function joinBridge(instance: BridgeInstance, mode: Mode, lockFile?
    * so tests can drive the exact interleavings that once produced the
    * storm without waiting on real clocks.
    */
-  const tick = async (): Promise<void> => {
+  const tickOnce = async (): Promise<void> => {
     const leader = reg.leader;
     if (leader === guarded) {
       // We lead: the file is the arbiter, not our own belief that we won,
@@ -668,6 +676,19 @@ export async function joinBridge(instance: BridgeInstance, mode: Mode, lockFile?
         if (needsLock) releaseLock(lockFile);
         log("ERROR", "toma de liderazgo", safe(error));
       });
+    }
+  };
+
+  /**
+   * One watchdog round plus the leadership reconciliation: whatever path the
+   * round took (early returns included), the setup is told whether it holds
+   * the seat, so per-setup resources converge to "only the leader's".
+   */
+  const tick = async (): Promise<void> => {
+    try {
+      await tickOnce();
+    } finally {
+      instance.reconcile?.(reg.leader === guarded);
     }
   };
 
@@ -1090,7 +1111,19 @@ const pluginExport = {
     }
 
     const seat = await joinBridge(
-      { start, stop, alive: () => !streamClosed && runtimes.some((runtime) => runtime.alive()) },
+      {
+        start,
+        stop,
+        alive: () => !streamClosed && runtimes.some((runtime) => runtime.alive()),
+        // Only the setup serving the seat keeps a refresh timer. Every setup
+        // that led once used to keep its own forever (22 alive at once,
+        // measured 2026-12-14), each re-aborting the shared event round every
+        // 5 minutes: 1286 renewals in 5 hours instead of ~60.
+        reconcile: (leading: boolean): void => {
+          if (leading) startRefresh();
+          else stopRefresh();
+        },
+      },
       config.mode,
       lockFile,
     );

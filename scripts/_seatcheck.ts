@@ -54,6 +54,11 @@ class Fake {
   startCalls = 0;
   stopCalls = 0;
   aliveNow = true;
+  /** What each tick told this setup about the seat: true = leading. */
+  reconciled: boolean[] = [];
+  reconcile(leading: boolean): void {
+    this.reconciled.push(leading);
+  }
   private readonly startGate?: Promise<void>;
   private readonly stopGate?: Promise<void>;
 
@@ -137,6 +142,18 @@ async function main(): Promise<void> {
     await deposing; // B resumes: the seat is no longer empty
     check("B no se instala al reanudar (re-chequeo al momento de disputar)", leaderIs(c.raw));
     check("B nunca arranco", b.raw.startCalls === 0, `${b.raw.startCalls} llamadas`);
+    // The seat reconciliation: only the setup holding the seat may keep its
+    // per-setup resources (the pump-refresh timer) running.
+    await c.seat.tick();
+    check(
+      "el líder reconcilia a favor (refresh activo)",
+      c.raw.reconciled[c.raw.reconciled.length - 1] === true,
+    );
+    await b.seat.tick();
+    check(
+      "el que espera reconcilia en contra (sin refresh)",
+      b.raw.reconciled[b.raw.reconciled.length - 1] === false,
+    );
     check("C arranco una sola vez", c.raw.startCalls === 1, `${c.raw.startCalls} llamadas`);
     check("A fue frenado una sola vez", a.raw.stopCalls === 1, `${a.raw.stopCalls} llamadas`);
     await drain([a, b, c]);
